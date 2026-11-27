@@ -1,0 +1,10 @@
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+pymupdf==1.25.1
+pillow==11.0.0
+reportlab==4.2.5
+pydantic==2.10.3
+python-multipart==0.0.19
+google-genai==0.8.0
+sympy==1.13.3
+httpx==0.28.1

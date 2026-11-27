@@ -1,0 +1,110 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+  }
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  }
+}
+
+/* KaTeX light & dark compatibility */
+.katex {
+  font-size: 1.04em;
+}
+.dark .katex {
+  color: #f1f5f9;
+}
+.katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35rem 0;
+}
+
+/* Authentic NTA JEE Palette Shapes */
+.nta-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 0.8rem;
+  width: 36px;
+  height: 32px;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  user-select: none;
+}
+.nta-btn:hover {
+  transform: translateY(-1px);
+}
+.nta-not-visited {
+  background: #e2e8f0;
+  color: #1e293b;
+  border: 1px solid #94a3b8;
+  border-radius: 4px;
+}
+.dark .nta-not-visited {
+  background: #334155;
+  color: #e2e8f0;
+  border-color: #475569;
+}
+.nta-not-answered {
+  background: #dc2626;
+  color: #ffffff;
+  clip-path: polygon(0% 0%, 100% 0%, 100% 72%, 50% 100%, 0% 72%);
+  border-radius: 2px 2px 0 0;
+}
+.nta-answered {
+  background: #16a34a;
+  color: #ffffff;
+  clip-path: polygon(50% 0%, 100% 28%, 100% 100%, 0% 100%, 0% 28%);
+  border-radius: 0 0 2px 2px;
+}
+.nta-marked {
+  background: #7c3aed;
+  color: #ffffff;
+  border-radius: 9999px;
+  width: 34px;
+  height: 34px;
+}
+.nta-answered-marked {
+  background: #7c3aed;
+  color: #ffffff;
+  border-radius: 9999px;
+  width: 34px;
+  height: 34px;
+}
+.nta-answered-marked::after {
+  content: '';
+  position: absolute;
+  bottom: -1px;
+  right: -1px;
+  width: 11px;
+  height: 11px;
+  border-radius: 9999px;
+  background: #22c55e;
+  border: 2px solid #ffffff;
+}
+.dark .nta-answered-marked::after {
+  border-color: #0f172a;
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.7);
+}
