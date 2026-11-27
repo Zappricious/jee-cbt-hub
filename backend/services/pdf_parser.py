@@ -14,6 +14,10 @@ import pymupdf
 from backend.models import DiagramItem, ExamType, Question, QuestionType, SubjectType, TestPaper
 from backend.services.answer_key_service import extract_answer_key_from_text
 from backend.services.diagram_extractor import ExtractedDiagram, extract_page_diagrams, render_question_crop
+from backend.services.spatial_math_parser import (
+    extract_spatial_question_and_options,
+    page_has_separate_math_layer,
+)
 
 UNICODE_LATEX_MAP = {
     "α": r"\alpha",
@@ -101,7 +105,8 @@ TOPIC_MAP: Dict[SubjectType, List[Tuple[str, List[str]]]] = {
         ("Thermodynamics & KTG", ["carnot", "adiabatic", "isothermal", "entropy", "ideal gas", "cp", "cv"]),
         ("Modern Physics", ["photon", "photoelectric", "bohr", "de broglie", "half-life", "nucleus"]),
         ("Fluid Mechanics & Surface Tension", ["bubble", "capillary", "buoyancy", "fluid", "gate", "pressure", "bernoulli"]),
-        ("Kinematics & Gravitation", ["projectile", "trajectory", "escape velocity", "orbit", "satellite"]),
+        ("Units, Dimensions & Errors", ["percentage error", "dimensional formula", "screw gauge", "vernier", "least count", "precision", "measurement", "young's modulus"]),
+        ("Kinematics & Gravitation", ["projectile", "trajectory", "escape velocity", "orbit", "satellite", "planet", "asteroid", "kepler"]),
     ],
     "Chemistry": [
         ("Organic Reaction Mechanisms", ["sn1", "sn2", "aldol", "grignard", "cannizzaro", "reagent", "major product"]),
@@ -284,10 +289,11 @@ class _LineItem:
     text: str
 
 
-def _extract_ordered_lines(doc: pymupdf.Document) -> Tuple[List[_LineItem], bool]:
+def _extract_ordered_lines(doc: pymupdf.Document, strip_math_headers: bool = False) -> Tuple[List[_LineItem], bool, List[str]]:
     """Detect 1-col vs 2-col layout reliably and return lines in true reading order."""
     all_lines: List[_LineItem] = []
     two_col_votes = 0
+    page1_top_lines: List[str] = []
 
     for page_idx in range(len(doc)):
         page = doc[page_idx]
@@ -304,11 +310,21 @@ def _extract_ordered_lines(doc: pymupdf.Document) -> Tuple[List[_LineItem], bool
             if blk.get("type") != 0:
                 continue
             bx0, by0, bx1, by1 = blk["bbox"]
-            # Preserve top lines on Page 1 so paper titles are never stripped; skip tiny running footers/headers on pages > 1
-            if page_idx > 0 and by1 < ph * 0.048:
-                continue
-            if by0 > ph * 0.955:
-                continue
+            if strip_math_headers:
+                if by1 < 58.0:
+                    if page_idx == 0:
+                        for ln in blk.get("lines", []):
+                            t = "".join(sp.get("text", "") for sp in ln.get("spans", [])).strip()
+                            if t:
+                                page1_top_lines.append(t)
+                    continue
+                if by0 > ph - 72.0:
+                    continue
+            else:
+                if page_idx > 0 and by1 < ph * 0.048:
+                    continue
+                if by0 > ph * 0.955:
+                    continue
             for line in blk.get("lines", []):
                 lx0, ly0, lx1, ly1 = line["bbox"]
                 spans_text = "".join(sp.get("text", "") for sp in line.get("spans", [])).strip()
@@ -345,12 +361,15 @@ def _extract_ordered_lines(doc: pymupdf.Document) -> Tuple[List[_LineItem], bool
 
         all_lines.extend(page_items)
 
-    return all_lines, two_col_votes > 0
+    return all_lines, two_col_votes > 0, page1_top_lines
 
 
 # Matches "Q.1 ", "Q1.", "Q. 1:", "Question 1.", "1. ", "1) "
 QUESTION_START_RE = re.compile(
     r"^(?:Q(?:uestion)?\s*\.?\s*(\d{1,3})(?:\s*[\.\):\-]\s*|\s+)|(\d{1,3})\s*[\.\)]\s+(?=[A-Z0-9\\$\(\[]))"
+)
+Q_PREFIX_ONLY_RE = re.compile(
+    r"^Q(?:uestion)?\s*\.?\s*(\d{1,3})(?:\s*[\.\):\-]\s*|\s+|$)"
 )
 SECTION_RE = re.compile(
     r"^(?:(?:SECTION|PART|SUBJECT)\s*(?:[I1-3A-C]+)?\s*[:\-–]?\s*)?(PHYSICS|CHEMISTRY|MATHEMATICS|MATHS)(?:\s*[:\-–—]\s*[A-Za-z &]+)?$",
@@ -453,13 +472,35 @@ def parse_jee_pdf(
     try:
         page_count = len(doc)
         full_text = "\n".join(doc[i].get_text("text") for i in range(page_count))
-        lines, is_two_col = _extract_ordered_lines(doc)
+        has_math_layer = any(page_has_separate_math_layer(doc[i]) for i in range(min(page_count, 5)))
+        lines, is_two_col, page1_top_lines = _extract_ordered_lines(doc, strip_math_headers=has_math_layer)
+
+        # In separate-math-layer PDFs, check if questions use explicit Q1/Q2... prefixes; if so, avoid false matches on "15." inside prose!
+        q_prefixed_cnt = sum(1 for li in lines if Q_PREFIX_ONLY_RE.match(li.text))
+        active_q_re = Q_PREFIX_ONLY_RE if (has_math_layer and q_prefixed_cnt >= 4) else QUESTION_START_RE
+
+        if has_math_layer and is_two_col:
+            q_right = sum(1 for li in lines if active_q_re.match(li.text) and li.x0 > float(doc[0].rect.width) * 0.45)
+            if q_right == 0:
+                is_two_col = False
+                for li in lines:
+                    li.col = 0
+                lines.sort(key=lambda li: (li.page_num, round(li.y0 / 4), li.x0))
 
         page_diagrams: Dict[int, List[ExtractedDiagram]] = {}
         for i in range(page_count):
             page_diagrams[i + 1] = extract_page_diagrams(doc[i], test_id, i + 1)
 
         current_section: Optional[SubjectType] = None
+        # If Page 1 top header explicitly names a single subject (e.g., "Mechanics 1 — Physics"), lock default section to it
+        if page1_top_lines:
+            hdr_subjs = set()
+            for hl in page1_top_lines:
+                for sm in SUBJ_IN_LINE_RE.findall(hl):
+                    sw = sm.lower()
+                    hdr_subjs.add("Physics" if "phys" in sw else ("Chemistry" if "chem" in sw else "Mathematics"))
+            if len(hdr_subjs) == 1:
+                current_section = next(iter(hdr_subjs))
         section_qtype_hint: Optional[QuestionType] = None
         section_marks_hint: Optional[Tuple[float, float]] = None
         answer_key_lines: List[str] = []
@@ -543,9 +584,9 @@ def parse_jee_pdf(
                 if is_banner:
                     continue
 
-            qm = QUESTION_START_RE.match(txt)
+            qm = active_q_re.match(txt)
             if qm:
-                q_num = int(qm.group(1) or qm.group(2))
+                q_num = int(qm.group(1) or (qm.group(2) if qm.lastindex and qm.lastindex >= 2 else 0))
                 if 1 <= q_num <= 120:
                     if cur_q is not None:
                         raw_questions.append(cur_q)
@@ -608,6 +649,15 @@ def parse_jee_pdf(
         embedded_answers: Dict[int, object] = {}
         if answer_key_lines:
             embedded_answers = extract_answer_key_from_text("\n".join(answer_key_lines), require_header=True)
+        else:
+            # Check raw page texts in case ANSWER KEYS appeared as a grid/table block
+            raw_ak_pages = [
+                doc[i].get_text("text")
+                for i in range(page_count)
+                if re.search(r"(?:^|\n)\s*ANSWER\s*KEYS?\b", doc[i].get_text("text"), re.IGNORECASE)
+            ]
+            if raw_ak_pages:
+                embedded_answers = extract_answer_key_from_text("\n".join(raw_ak_pages), require_header=True)
 
         used_diagram_urls: set[str] = set()
         questions: List[Question] = []
@@ -619,19 +669,19 @@ def parse_jee_pdf(
             ph = float(page.rect.height)
             mid_x = pw / 2.0
 
-            next_y = ph - 25.0
+            next_y = (ph - 72.0) if has_math_layer else (ph - 25.0)
             for nxt in raw_questions[idx + 1 :]:
                 if nxt.page_num == rq.page_num and nxt.col == rq.col:
                     next_y = max(rq.y_end + 8.0, nxt.y_start - 4.0)
                     break
 
             q_diag_items: List[DiagramItem] = []
+            q_diag_rects: List[Tuple[float, float, float, float]] = []
             for d in page_diagrams.get(rq.page_num, []):
                 if d.url in used_diagram_urls:
                     continue
                 d_cx = (d.rect[0] + d.rect[2]) / 2.0
                 d_cy = (d.rect[1] + d.rect[3]) / 2.0
-                # Only filter by column if this is a 2-col layout AND diagram lies wholly on one side of mid_x
                 if is_two_col:
                     straddles_center = d.rect[0] < mid_x - 15 and d.rect[2] > mid_x + 15
                     if not straddles_center:
@@ -640,6 +690,7 @@ def parse_jee_pdf(
                             continue
                 if rq.y_start - 18.0 <= d_cy <= next_y:
                     used_diagram_urls.add(d.url)
+                    q_diag_rects.append(d.rect)
                     q_diag_items.append(
                         DiagramItem(
                             url=d.url,
@@ -656,13 +707,34 @@ def parse_jee_pdf(
             crop_url = render_question_crop(page, test_id, rq.number, (crop_x0, crop_y0, crop_x1, crop_y1))
 
             joined_body = "\n".join(li.text for li in rq.lines)
-            stem_raw, options = _split_options_from_body(joined_body)
-            stem_latex = normalize_to_latex(stem_raw)
+            if has_math_layer:
+                x_min_col = (mid_x - 8.0) if (is_two_col and rq.col == 1) else 10.0
+                x_max_col = (pw - 10.0) if (not is_two_col or rq.col == 1) else (mid_x + 8.0)
+                stem_latex, options = extract_spatial_question_and_options(
+                    page,
+                    y_start=rq.y_start - 2.0,
+                    y_end=next_y,
+                    x_min=x_min_col,
+                    x_max=x_max_col,
+                    diagram_rects=q_diag_rects,
+                )
+            else:
+                stem_raw, options = _split_options_from_body(joined_body)
+                stem_latex = normalize_to_latex(stem_raw)
 
-            low_body = joined_body.lower()
+            low_body = (stem_latex + " " + joined_body).lower()
             if not options:
                 qtype: QuestionType = "NUMERICAL"
-            elif "one or more" in low_body or "multiple correct" in low_body or rq.qtype_hint == "MCQ":
+            elif (
+                "one or more" in low_body
+                or "multiple correct" in low_body
+                or "statement(s)" in low_body
+                or "option(s)" in low_body
+                or "alternative(s)" in low_body
+                or "curve(s)" in low_body
+                or "is/are" in low_body
+                or rq.qtype_hint == "MCQ"
+            ):
                 qtype = "MCQ"
             else:
                 qtype = "SCQ"
@@ -746,14 +818,17 @@ def parse_jee_pdf(
 
         title = (title_override or "").strip()
         if not title:
-            first_lines = [
-                li.text
-                for li in lines[:6]
-                if len(li.text) > 6
-                and not QUESTION_START_RE.match(li.text)
-                and not re.match(r"^(?:time|duration)\b", li.text, re.IGNORECASE)
-            ]
-            title = first_lines[0][:90] if first_lines else pdf_path.stem.replace("_", " ").replace("-", " ").title()
+            if page1_top_lines:
+                title = " — ".join(page1_top_lines[:2])[:90]
+            else:
+                first_lines = [
+                    li.text
+                    for li in lines[:6]
+                    if len(li.text) > 6
+                    and not QUESTION_START_RE.match(li.text)
+                    and not re.match(r"^(?:time|duration)\b", li.text, re.IGNORECASE)
+                ]
+                title = first_lines[0][:90] if first_lines else pdf_path.stem.replace("_", " ").replace("-", " ").title()
 
         answered_cnt = sum(1 for q in questions if q.correct_answer is not None)
         ak_source = "pdf" if answered_cnt == len(questions) and questions else ("partial_pdf" if answered_cnt > 0 else "missing")

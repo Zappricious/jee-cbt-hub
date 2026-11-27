@@ -1,10 +1,12 @@
 """PyMuPDF raster + vector diagram extraction, question cropping, and PDF page rendering."""
 from __future__ import annotations
 
+import io
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import pymupdf
 from PIL import Image
@@ -129,12 +131,14 @@ def extract_page_diagrams(
     results: List[ExtractedDiagram] = []
     occupied_rects: List[Tuple[float, float, float, float]] = []
 
-    # 1. Raster images
+    # 1. Raster images — prefer watermark-free raw image extraction via doc.extract_image(xref)
+    doc = page.parent
     try:
         imgs = page.get_images(full=True)
         idx = 0
         for img in imgs:
             xref = img[0]
+            smask_xref = img[1] if len(img) > 1 else 0
             rects = page.get_image_rects(xref)
             for rect in rects:
                 r = (float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1))
@@ -145,11 +149,46 @@ def extract_page_diagrams(
                     continue
                 if (r[3] < ph * 0.075 or r[1] > ph * 0.94) and h < 45:
                     continue
-                clip = pymupdf.Rect(max(0, r[0] - 3), max(0, r[1] - 3), min(pw, r[2] + 3), min(ph, r[3] + 3))
-                pix = page.get_pixmap(matrix=pymupdf.Matrix(dpi_scale, dpi_scale), clip=clip, alpha=False)
+
                 fname = f"p{page_num}_r{idx}.png"
                 fpath = out_dir / fname
-                pix.save(str(fpath))
+                saved_w, saved_h = 0, 0
+                extracted_clean = False
+
+                if doc is not None:
+                    try:
+                        base_info = doc.extract_image(xref)
+                        raw_bytes = base_info.get("image")
+                        if raw_bytes:
+                            im = Image.open(io.BytesIO(raw_bytes))
+                            if smask_xref and smask_xref > 0:
+                                mask_info = doc.extract_image(smask_xref)
+                                if mask_info and mask_info.get("image"):
+                                    mask_im = Image.open(io.BytesIO(mask_info["image"])).convert("L")
+                                    if mask_im.size != im.size:
+                                        mask_im = mask_im.resize(im.size)
+                                    im = im.convert("RGBA")
+                                    im.putalpha(mask_im)
+                            if im.mode in ("RGBA", "LA", "P"):
+                                im_rgba = im.convert("RGBA")
+                                bg = Image.new("RGB", im_rgba.size, (255, 255, 255))
+                                bg.paste(im_rgba, mask=im_rgba.split()[3])
+                                im_rgb = bg
+                            else:
+                                im_rgb = im.convert("RGB")
+                            if im_rgb.width >= 30 and im_rgb.height >= 28:
+                                im_rgb.save(str(fpath), format="PNG")
+                                saved_w, saved_h = im_rgb.width, im_rgb.height
+                                extracted_clean = True
+                    except Exception:
+                        extracted_clean = False
+
+                if not extracted_clean:
+                    clip = pymupdf.Rect(max(0, r[0] - 3), max(0, r[1] - 3), min(pw, r[2] + 3), min(ph, r[3] + 3))
+                    pix = page.get_pixmap(matrix=pymupdf.Matrix(dpi_scale, dpi_scale), clip=clip, alpha=False)
+                    pix.save(str(fpath))
+                    saved_w, saved_h = pix.width, pix.height
+
                 idx += 1
                 if _is_whitespace_or_flat(fpath):
                     fpath.unlink(missing_ok=True)
@@ -160,8 +199,8 @@ def extract_page_diagrams(
                         page_num=page_num,
                         rect=r,
                         url=f"/storage/diagrams/{test_id}/{fname}",
-                        width=pix.width,
-                        height=pix.height,
+                        width=saved_w,
+                        height=saved_h,
                         kind="raster",
                     )
                 )
@@ -171,6 +210,28 @@ def extract_page_diagrams(
     # 2. Vector drawings (circuits, pulleys, optics rays, benzene rings, graphs)
     try:
         drawings = page.get_drawings()
+        # Detect tiled watermark vectors (identical shape+color repeating >= 10 times across the page)
+        sig_rects: Dict[tuple, List[Tuple[float, float, float, float]]] = defaultdict(list)
+        for d in drawings:
+            dr = d.get("rect")
+            if not dr:
+                continue
+            r = (float(dr.x0), float(dr.y0), float(dr.x1), float(dr.y1))
+            fill = d.get("fill")
+            color = d.get("color")
+            f_sig = tuple(round(float(x), 2) for x in fill[:3]) if isinstance(fill, (tuple, list)) else None
+            c_sig = tuple(round(float(x), 2) for x in color[:3]) if isinstance(color, (tuple, list)) else None
+            sig = (round(r[2] - r[0], 1), round(r[3] - r[1], 1), f_sig, c_sig)
+            sig_rects[sig].append(r)
+
+        watermark_sigs = set()
+        for sig, rlist in sig_rects.items():
+            if len(rlist) >= 10:
+                ys = [r[1] for r in rlist]
+                xs = [r[0] for r in rlist]
+                if (max(ys) - min(ys) > ph * 0.35) or (max(xs) - min(xs) > pw * 0.35):
+                    watermark_sigs.add(sig)
+
         primitives: List[Tuple[float, float, float, float]] = []
         for d in drawings:
             dr = d.get("rect")
@@ -179,11 +240,22 @@ def extract_page_diagrams(
             r = (float(dr.x0), float(dr.y0), float(dr.x1), float(dr.y1))
             w = r[2] - r[0]
             h = r[3] - r[1]
+            fill = d.get("fill")
+            color = d.get("color")
+            f_sig = tuple(round(float(x), 2) for x in fill[:3]) if isinstance(fill, (tuple, list)) else None
+            c_sig = tuple(round(float(x), 2) for x in color[:3]) if isinstance(color, (tuple, list)) else None
+            sig = (round(w, 1), round(h, 1), f_sig, c_sig)
+            if sig in watermark_sigs:
+                continue
             # Filter page frames / border boxes
             if w > pw * 0.88 and h > ph * 0.82:
                 continue
             # Filter long horizontal/vertical page divider rules or header underlines
             if (w > pw * 0.65 and h < 4.5) or (h > ph * 0.70 and w < 4.5):
+                continue
+            # Filter horizontal math fraction/radical bars (filled thin rects <= 2.5pt tall, never stroked diagram lines!)
+            items = d.get("items") or []
+            if fill is not None and len(items) == 1 and items[0][0] == "re" and 0.1 < h <= 2.5 and w <= 260.0:
                 continue
             if w < 1.5 and h < 1.5:
                 continue

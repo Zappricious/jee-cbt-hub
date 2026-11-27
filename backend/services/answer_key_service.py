@@ -15,7 +15,7 @@ from backend.models import Question, TestPaper
 AnswerVal = Union[str, List[str], float]
 
 ANSWER_HEADER_RE = re.compile(
-    r"(?:^|\n)\s*(?:ANSWER\s*KEY|ANSWERS|HINTS?\s*(?:&|AND)\s*SOLUTIONS?|KEY)\b[\s\S]*",
+    r"(?:^|\n)\s*(?:ANSWER\s*KEYS?|ANSWERS|HINTS?\s*(?:&|AND)\s*SOLUTIONS?|KEY)\b[\s\S]*",
     re.IGNORECASE,
 )
 
