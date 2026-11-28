@@ -8,5 +8,9 @@ services:
     envVars:
       - key: PORT
         value: 8000
+      - key: HF_DATASET_REPO
+        value: Zappricious/jee-cbt-library-data
+      - key: HF_TOKEN
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
