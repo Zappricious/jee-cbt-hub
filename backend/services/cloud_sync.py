@@ -1,6 +1,7 @@
 """Optional Hugging Face Dataset sync for persistent library storage on free cloud hosts."""
 from __future__ import annotations
 
+import gc
 import logging
 import os
 import sqlite3
@@ -14,6 +15,7 @@ from backend.database import DB_PATH, STORAGE_DIR, ensure_storage_dirs
 logger = logging.getLogger(__name__)
 
 _SYNC_LOCK = threading.Lock()
+_FETCH_LOCK = threading.Lock()
 
 
 def _get_hf_config() -> tuple[str, str]:
@@ -28,12 +30,8 @@ def is_sync_enabled() -> bool:
     return bool(repo and token)
 
 
-def sync_down_on_startup() -> bool:
-    """Restore SQLite DB and storage assets from Hugging Face Dataset on startup."""
-    repo, token = _get_hf_config()
-    if not (repo and token):
-        return False
-    ensure_storage_dirs()
+def _background_warm_sync(repo: str, token: str) -> None:
+    """Warm-download remaining PDFs/diagrams/crops in background with low concurrency."""
     try:
         from huggingface_hub import snapshot_download
 
@@ -42,12 +40,71 @@ def sync_down_on_startup() -> bool:
             repo_type="dataset",
             token=token,
             local_dir=str(STORAGE_DIR),
+            max_workers=2,
         )
-        logger.info("Restored JEE CBT library from HF Dataset %s", repo)
+        logger.info("Background warm-sync complete for HF Dataset %s", repo)
+    except Exception as exc:
+        logger.warning("HF Dataset background warm-sync failed for %s: %s", repo, exc)
+    finally:
+        gc.collect()
+
+
+def sync_down_on_startup() -> bool:
+    """Restore SQLite DB immediately (<1s) and warm-sync media in background."""
+    repo, token = _get_hf_config()
+    if not (repo and token):
+        return False
+    ensure_storage_dirs()
+    try:
+        from huggingface_hub import hf_hub_download
+
+        hf_hub_download(
+            repo_id=repo,
+            repo_type="dataset",
+            filename="jee_cbt.db",
+            token=token,
+            local_dir=str(STORAGE_DIR),
+        )
+        logger.info("Restored jee_cbt.db from HF Dataset %s", repo)
+        threading.Thread(target=_background_warm_sync, args=(repo, token), daemon=True).start()
         return True
     except Exception as exc:
-        logger.warning("HF Dataset sync_down skipped/failed for %s: %s", repo, exc)
+        logger.warning("HF Dataset startup DB sync skipped/failed for %s: %s", repo, exc)
         return False
+
+
+def ensure_remote_file(rel_path: str) -> Optional[Path]:
+    """Return local file path, fetching on-demand from HF Dataset if missing."""
+    clean_rel = rel_path.lstrip("/").replace("\\", "/")
+    if not clean_rel or ".." in Path(clean_rel).parts:
+        return None
+    local_path = (STORAGE_DIR / clean_rel).resolve()
+    if not str(local_path).startswith(str(STORAGE_DIR.resolve())):
+        return None
+    if local_path.is_file():
+        return local_path
+
+    repo, token = _get_hf_config()
+    if not (repo and token):
+        return None
+
+    with _FETCH_LOCK:
+        if local_path.is_file():
+            return local_path
+        try:
+            from huggingface_hub import hf_hub_download
+
+            downloaded = hf_hub_download(
+                repo_id=repo,
+                repo_type="dataset",
+                filename=clean_rel,
+                token=token,
+                local_dir=str(STORAGE_DIR),
+            )
+            p = Path(downloaded)
+            return p if p.is_file() else None
+        except Exception:
+            return None
 
 
 def _backup_sqlite_to_temp(temp_dir: Path) -> Path:
@@ -106,6 +163,8 @@ def _upload_test_worker(test_id: Optional[str], deleted: bool) -> None:
                     )
         except Exception as exc:
             logger.warning("HF Dataset background sync failed: %s", exc)
+        finally:
+            gc.collect()
 
 
 def schedule_sync_up(test_id: Optional[str] = None, deleted: bool = False) -> None:

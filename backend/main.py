@@ -1,6 +1,7 @@
 """FastAPI entry point for JEE CBT Studio."""
 from __future__ import annotations
 
+import gc
 import shutil
 import uuid
 from pathlib import Path
@@ -29,7 +30,7 @@ from backend.services.answer_key_service import (
     extract_answer_key_from_pdf,
     generate_answers_and_solutions,
 )
-from backend.services.cloud_sync import is_sync_enabled, schedule_sync_up, sync_down_on_startup
+from backend.services.cloud_sync import ensure_remote_file, is_sync_enabled, schedule_sync_up, sync_down_on_startup
 from backend.services.diagram_extractor import render_pdf_page_image
 from backend.services.pdf_parser import parse_jee_pdf
 from backend.services.scoring_engine import evaluate_attempt
@@ -58,7 +59,14 @@ def on_startup() -> None:
 
 
 ensure_storage_dirs()
-app.mount("/storage", StaticFiles(directory=str(STORAGE_DIR)), name="storage")
+
+
+@app.get("/storage/{file_path:path}")
+def serve_storage_file(file_path: str) -> FileResponse:
+    local = ensure_remote_file(file_path)
+    if not local or not local.is_file():
+        raise HTTPException(status_code=404, detail="Storage file not found")
+    return FileResponse(path=str(local))
 
 
 @app.get("/api/health")
@@ -67,7 +75,7 @@ def health_check() -> dict:
 
 
 @app.post("/api/tests/upload", response_model=TestPaper)
-async def upload_pdf_test(
+def upload_pdf_test(
     file: UploadFile = File(...),
     answer_key_file: Optional[UploadFile] = File(None),
     title: Optional[str] = Form(None),
@@ -95,6 +103,8 @@ async def upload_pdf_test(
     except Exception as exc:
         pdf_path.unlink(missing_ok=True)
         raise HTTPException(status_code=422, detail=f"Failed to parse PDF: {exc}") from exc
+    finally:
+        gc.collect()
 
     # Optional Tier 2: Separate Answer Key PDF uploaded alongside paper
     if answer_key_file is not None and answer_key_file.filename:
@@ -182,7 +192,7 @@ def remove_test(test_id: str) -> dict:
 
 
 @app.post("/api/tests/{test_id}/answer-key-pdf", response_model=TestPaper)
-async def upload_answer_key_pdf(
+def upload_answer_key_pdf(
     test_id: str,
     file: UploadFile = File(...),
 ) -> TestPaper:
@@ -221,7 +231,7 @@ def ai_generate_answers(
 
 @app.get("/api/tests/{test_id}/pdf")
 def serve_test_pdf(test_id: str) -> FileResponse:
-    pdf_path = STORAGE_DIR / "pdfs" / f"{test_id}.pdf"
+    pdf_path = ensure_remote_file(f"pdfs/{test_id}.pdf") or (STORAGE_DIR / "pdfs" / f"{test_id}.pdf")
     if not pdf_path.exists():
         raise HTTPException(status_code=404, detail="PDF file not found")
     return FileResponse(
@@ -233,7 +243,7 @@ def serve_test_pdf(test_id: str) -> FileResponse:
 
 @app.get("/api/tests/{test_id}/pages/{page_num}")
 def serve_pdf_page_image(test_id: str, page_num: int) -> FileResponse:
-    pdf_path = STORAGE_DIR / "pdfs" / f"{test_id}.pdf"
+    pdf_path = ensure_remote_file(f"pdfs/{test_id}.pdf") or (STORAGE_DIR / "pdfs" / f"{test_id}.pdf")
     img_path = render_pdf_page_image(test_id, pdf_path, page_num)
     if not img_path or not img_path.exists():
         raise HTTPException(status_code=404, detail="PDF page image not found")
