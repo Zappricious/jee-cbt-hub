@@ -1,6 +1,7 @@
 """Exact NTA JEE Main & JEE Advanced Scoring Engine + Weak-Topic & Mistake Analysis."""
 from __future__ import annotations
 
+import re
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -74,7 +75,15 @@ def _score_question(q: Question, selected: object) -> Tuple[str, float]:
     if q.qtype == "NUMERICAL":
         try:
             u_val = float(str(selected).strip())
-            c_val = float(str(correct[0] if isinstance(correct, list) else correct).strip())
+            c_raw = str(correct[0] if isinstance(correct, list) else correct).strip()
+            m_rng = re.match(r"^(-?\d+(?:\.\d+)?)\s*(?:to|[-–])\s*(-?\d+(?:\.\d+)?)$", c_raw, re.IGNORECASE)
+            if m_rng:
+                lo = min(float(m_rng.group(1)), float(m_rng.group(2)))
+                hi = max(float(m_rng.group(1)), float(m_rng.group(2)))
+                if lo - 1e-6 <= u_val <= hi + 1e-6:
+                    return "correct", pos
+                return "incorrect", (-neg if neg != 0 else 0.0)
+            c_val = float(c_raw)
             tol = max(0.02, 0.01 * abs(c_val))
             if abs(u_val - c_val) <= tol:
                 return "correct", pos
@@ -83,12 +92,26 @@ def _score_question(q: Question, selected: object) -> Tuple[str, float]:
             return "incorrect", (-neg if neg != 0 else 0.0)
 
     if q.qtype == "MATRIX":
+        def _norm_cell(v: object) -> str:
+            letters = sorted({ch for ch in str(v or "").upper() if ch in "PQRSTABCDE12345"})
+            return "".join(letters)
+
         if isinstance(selected, dict) and isinstance(correct, dict):
-            s_norm = {str(k).upper(): str(v).upper() for k, v in selected.items()}
-            c_norm = {str(k).upper(): str(v).upper() for k, v in correct.items()}
+            s_norm = {str(k).strip().upper(): _norm_cell(v) for k, v in selected.items() if _norm_cell(v)}
+            c_norm = {str(k).strip().upper(): _norm_cell(v) for k, v in correct.items() if _norm_cell(v)}
+            if not s_norm:
+                return "unattempted", 0.0
             if s_norm == c_norm:
                 return "correct", pos
-        return "incorrect", -neg
+            if q.partial_marking and c_norm:
+                per_entry = round(pos / max(1, len(c_norm)), 2)
+                earned = 0.0
+                for k, c_val in c_norm.items():
+                    if s_norm.get(k) == c_val:
+                        earned += per_entry
+                if earned > 0:
+                    return ("correct", pos) if abs(earned - pos) < 1e-6 else ("partial", round(earned, 2))
+        return "incorrect", (-neg if neg != 0 else 0.0)
 
     return "incorrect", -neg
 
@@ -186,6 +209,9 @@ def evaluate_attempt(paper: TestPaper, submission: AttemptSubmission) -> Attempt
         qr = QuestionResult(
             question_id=q.id,
             number=q.number,
+            section=q.section,
+            section_q_num=q.section_q_num,
+            paragraph=q.paragraph,
             subject=q.subject,
             topic=q.topic,
             qtype=q.qtype,

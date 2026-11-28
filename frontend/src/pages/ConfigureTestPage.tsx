@@ -321,6 +321,12 @@ export const ConfigureTestPage: React.FC<ConfigureTestPageProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-bold text-sm text-slate-900 dark:text-white">Q.{q.number}</span>
+                {q.section && (
+                  <span className="text-[11px] px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold">
+                    {q.section}
+                    {q.section_q_num && q.section_q_num !== q.number ? ` (#${q.section_q_num})` : ''}
+                  </span>
+                )}
                 <select
                   value={q.subject}
                   onChange={(e) => updateQuestion(idx, { subject: e.target.value as Question['subject'] })}
@@ -356,6 +362,10 @@ export const ConfigureTestPage: React.FC<ConfigureTestPageProps> = ({
                     value={
                       Array.isArray(q.correct_answer)
                         ? q.correct_answer.join(',')
+                        : q.correct_answer && typeof q.correct_answer === 'object'
+                        ? Object.entries(q.correct_answer as Record<string, string>)
+                            .map(([k, v]) => `${k}->${v}`)
+                            .join(',')
                         : q.correct_answer !== null && q.correct_answer !== undefined
                         ? String(q.correct_answer)
                         : ''
@@ -363,7 +373,14 @@ export const ConfigureTestPage: React.FC<ConfigureTestPageProps> = ({
                     onChange={(e) => {
                       const v = e.target.value.trim();
                       if (!v) updateQuestion(idx, { correct_answer: null, answer_source: 'missing' });
-                      else if (q.qtype === 'MCQ' || v.includes(','))
+                      else if (q.qtype === 'MATRIX' || v.includes('->')) {
+                        const mat: Record<string, string> = {};
+                        v.split(',').forEach((pair) => {
+                          const [pk, pv] = pair.split('->');
+                          if (pk && pv) mat[pk.trim().toUpperCase()] = pv.trim().toUpperCase();
+                        });
+                        updateQuestion(idx, { correct_answer: mat, answer_source: 'manual' });
+                      } else if (q.qtype === 'MCQ' || v.includes(','))
                         updateQuestion(idx, {
                           correct_answer: v.split(',').map((s) => s.trim().toUpperCase()).filter(Boolean),
                           answer_source: 'manual',
@@ -373,15 +390,39 @@ export const ConfigureTestPage: React.FC<ConfigureTestPageProps> = ({
                       else updateQuestion(idx, { correct_answer: v.toUpperCase(), answer_source: 'manual' });
                     }}
                     placeholder="e.g. B or A,C"
-                    className="w-20 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono font-bold text-center"
+                    className="w-28 px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-xs font-mono font-bold text-center"
                   />
                 </div>
               </div>
             </div>
 
+            {q.paragraph && (
+              <div className="p-3 rounded-xl border border-indigo-200 dark:border-indigo-900 bg-indigo-50/50 dark:bg-indigo-950/30 text-xs text-slate-700 dark:text-slate-200 space-y-1">
+                <div className="font-bold text-indigo-700 dark:text-indigo-300">Comprehension Passage</div>
+                <MathRenderer content={q.paragraph} />
+              </div>
+            )}
+
             <div className="text-sm text-slate-800 dark:text-slate-100">
               <MathRenderer content={q.text} />
             </div>
+
+            {q.matrix && (q.matrix.list1.length > 0 || q.matrix.list2.length > 0) && (
+              <div className="grid sm:grid-cols-2 gap-2 pt-1 text-xs">
+                <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 space-y-1">
+                  <div className="font-bold text-slate-700 dark:text-slate-200">Column-I</div>
+                  {q.matrix.list1.map((item, mIdx) => (
+                    <div key={mIdx}><MathRenderer content={item} /></div>
+                  ))}
+                </div>
+                <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/50 space-y-1">
+                  <div className="font-bold text-slate-700 dark:text-slate-200">Column-II</div>
+                  {q.matrix.list2.map((item, mIdx) => (
+                    <div key={mIdx}><MathRenderer content={item} /></div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {q.diagrams.length > 0 && (
               <div className="flex flex-wrap gap-3 pt-1">

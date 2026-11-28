@@ -116,13 +116,32 @@ def _expand_for_diagram_labels(
     return ex
 
 
+def _is_non_question_page(page: pymupdf.Page) -> bool:
+    low = (page.get_text("text") or "").replace("\xa0", " ").lower()
+    if "space for rough work" in low and len(low.strip()) < 80:
+        return True
+    if ("read the instructions carefully" in low or "important instruction" in low) and (
+        "sealed booklet" in low or "general" in low or "test booklet" in low or "admission number" in low
+    ):
+        return True
+    if "general instructions" in low and "filling of omr sheet" in low:
+        return True
+    if "i have read all the instructions" in low and "shall abide by them" in low:
+        return True
+    return False
+
+
 def extract_page_diagrams(
     page: pymupdf.Page,
     test_id: str,
     page_num: int,
     dpi_scale: float = 2.5,
+    repeated_xrefs: Optional[set[int]] = None,
+    max_y: Optional[float] = None,
 ) -> List[ExtractedDiagram]:
     """Extract both raster images and clustered vector diagrams from a PDF page."""
+    if _is_non_question_page(page):
+        return []
     out_dir = STORAGE_DIR / "diagrams" / test_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -131,6 +150,20 @@ def extract_page_diagrams(
     results: List[ExtractedDiagram] = []
     occupied_rects: List[Tuple[float, float, float, float]] = []
 
+    # Collect page text lines once for watermark overlay & promo-footer checks
+    text_lines_bboxes: List[Tuple[float, float, float, float, str]] = []
+    try:
+        for blk in page.get_text("dict").get("blocks", []):
+            if blk.get("type") != 0:
+                continue
+            for ln in blk.get("lines", []):
+                t = "".join(sp.get("text", "") for sp in ln.get("spans", [])).strip()
+                if t:
+                    lb = ln["bbox"]
+                    text_lines_bboxes.append((float(lb[0]), float(lb[1]), float(lb[2]), float(lb[3]), t.lower()))
+    except Exception:
+        pass
+
     # 1. Raster images — prefer watermark-free raw image extraction via doc.extract_image(xref)
     doc = page.parent
     try:
@@ -138,17 +171,56 @@ def extract_page_diagrams(
         idx = 0
         for img in imgs:
             xref = img[0]
+            if repeated_xrefs and xref in repeated_xrefs:
+                continue
             smask_xref = img[1] if len(img) > 1 else 0
             rects = page.get_image_rects(xref)
             for rect in rects:
                 r = (float(rect.x0), float(rect.y0), float(rect.x1), float(rect.y1))
                 w, h = r[2] - r[0], r[3] - r[1]
-                if w < 30 or h < 28:
+                # Reject tiny square UI/bullet icons (<42x42), while preserving genuine diagrams and wide inline equation rasters (e.g. UrbanPro Q6)
+                is_equation_strip = w >= 60 and h >= 12
+                if not is_equation_strip and (w < 42 and h < 42 or w < 24 or h < 20):
                     continue
                 if w > pw * 0.92 and h > ph * 0.85:
                     continue
-                if (r[3] < ph * 0.075 or r[1] > ph * 0.94) and h < 45:
+                if max_y is not None and r[1] >= max_y - 4.0:
                     continue
+                if (r[3] < ph * 0.115 and h <= 56) or (r[3] < 95.0 and h <= 56) or (r[1] > ph * 0.92):
+                    continue
+                # Skip background watermarks that sit underneath >= 5 body text lines
+                if w > 120 and h > 120:
+                    overlay_cnt = sum(
+                        1
+                        for tx0, ty0, tx1, ty1, _ in text_lines_bboxes
+                        if tx1 > r[0] + 8 and tx0 < r[2] - 8 and ty1 > r[1] + 8 and ty0 < r[3] - 8
+                    )
+                    if overlay_cnt >= 5:
+                        continue
+                # Skip bottom promotional banners & QR/mascot footers paired with URLs
+                if r[1] > ph - 140:
+                    near_promo = any(
+                        ty0 >= r[1] - 24
+                        and any(
+                            tok in t
+                            for tok in (
+                                "http://",
+                                "https://",
+                                "pw web",
+                                "smart.link",
+                                "library-",
+                                "t.me/",
+                                "telemanas",
+                                "urbanpro.com",
+                                "urbanpro app",
+                                "download the",
+                                "free worksheets",
+                            )
+                        )
+                        for _, ty0, _, _, t in text_lines_bboxes
+                    )
+                    if near_promo:
+                        continue
 
                 fname = f"p{page_num}_r{idx}.png"
                 fpath = out_dir / fname
@@ -176,7 +248,7 @@ def extract_page_diagrams(
                                 im_rgb = bg
                             else:
                                 im_rgb = im.convert("RGB")
-                            if im_rgb.width >= 30 and im_rgb.height >= 28:
+                            if (im_rgb.width >= 60 and im_rgb.height >= 16) or (im_rgb.width >= 42 and im_rgb.height >= 28) or (im_rgb.width >= 28 and im_rgb.height >= 42):
                                 im_rgb.save(str(fpath), format="PNG")
                                 saved_w, saved_h = im_rgb.width, im_rgb.height
                                 extracted_clean = True
@@ -253,28 +325,38 @@ def extract_page_diagrams(
             # Filter long horizontal/vertical page divider rules or header underlines
             if (w > pw * 0.65 and h < 4.5) or (h > ph * 0.70 and w < 4.5):
                 continue
-            # Filter horizontal math fraction/radical bars (filled thin rects <= 2.5pt tall, never stroked diagram lines!)
+            if max_y is not None and r[1] >= max_y - 4.0:
+                continue
+            # Filter horizontal math fraction bars and filled MathType √ glyphs (keep vertical diagram arrows/vectors!)
             items = d.get("items") or []
             if fill is not None and len(items) == 1 and items[0][0] == "re" and 0.1 < h <= 2.5 and w <= 260.0:
                 continue
+            if items and all(it[0] == "l" for it in items) and len(items) <= 2 and h <= 2.5 and w <= 260.0:
+                continue
+            if fill is not None and len(items) >= 8 and all(it[0] == "l" for it in items) and max(fill[:3]) < 0.28 and w <= 120.0 and h <= 38.0:
+                continue
             if w < 1.5 and h < 1.5:
                 continue
-            # Filter top/bottom banner bars
-            if (r[3] < ph * 0.085 or r[1] > ph * 0.945) and h < 42:
+            # Filter top/bottom header & footer vector outlines (except tall drawings)
+            if (r[3] < ph * 0.125 or r[1] > ph * 0.915) and h < 48:
                 continue
             primitives.append(r)
 
         # Iterative spatial clustering; wider horizontal margin (30pt) keeps reaction arrows + rings together
-        clusters: List[Tuple[Tuple[float, float, float, float], int]] = [(p, 1) for p in primitives]
+        # Track count of axis-aligned thin grid borders (w <= 3.0 or h <= 3.0) per cluster for table filtering
+        clusters: List[Tuple[Tuple[float, float, float, float], int, int]] = [
+            (p, 1, 1 if ((p[2] - p[0]) <= 3.2 or (p[3] - p[1]) <= 3.2) else 0)
+            for p in primitives
+        ]
         changed = True
         while changed:
             changed = False
-            next_clusters: List[Tuple[Tuple[float, float, float, float], int]] = []
+            next_clusters: List[Tuple[Tuple[float, float, float, float], int, int]] = []
             used = [False] * len(clusters)
             for i in range(len(clusters)):
                 if used[i]:
                     continue
-                cur_rect, cur_cnt = clusters[i]
+                cur_rect, cur_cnt, cur_grid_cnt = clusters[i]
                 used[i] = True
                 merged_any = True
                 while merged_any:
@@ -282,20 +364,26 @@ def extract_page_diagrams(
                     for j in range(len(clusters)):
                         if used[j]:
                             continue
-                        other_rect, other_cnt = clusters[j]
+                        other_rect, other_cnt, other_grid_cnt = clusters[j]
+                        gap_y = max(cur_rect[1] - other_rect[3], other_rect[1] - cur_rect[3])
+                        cur_w, cur_h = cur_rect[2] - cur_rect[0], cur_rect[3] - cur_rect[1]
+                        oth_w, oth_h = other_rect[2] - other_rect[0], other_rect[3] - other_rect[1]
+                        if gap_y > 2.0 and cur_w >= 38.0 and cur_h >= 38.0 and oth_w >= 38.0 and oth_h >= 38.0:
+                            continue
                         if _rects_overlap_or_near(cur_rect, other_rect, margin_x=30.0, margin_y=14.0):
                             candidate = _merge_rects(cur_rect, other_rect)
                             if (candidate[2] - candidate[0]) < pw * 0.86 and (candidate[3] - candidate[1]) < ph * 0.55:
                                 cur_rect = candidate
                                 cur_cnt += other_cnt
+                                cur_grid_cnt += other_grid_cnt
                                 used[j] = True
                                 merged_any = True
                                 changed = True
-                next_clusters.append((cur_rect, cur_cnt))
+                next_clusters.append((cur_rect, cur_cnt, cur_grid_cnt))
             clusters = next_clusters
 
         v_idx = 0
-        for crect, count in clusters:
+        for crect, count, grid_cnt in clusters:
             cw = crect[2] - crect[0]
             ch = crect[3] - crect[1]
             if cw < 32 or ch < 24:
@@ -304,6 +392,13 @@ def extract_page_diagrams(
                 continue
             if count <= 2 and cw > pw * 0.35 and ch > 100:
                 continue
+            # Filter axis-aligned table grid borders (e.g., Matrix Match tables)
+            if grid_cnt == count and cw > pw * 0.38 and ch > 50 and count >= 4:
+                continue
+            if grid_cnt >= max(3, int(count * 0.65)) and ch > 45:
+                band_txt = page.get_text("text", clip=pymupdf.Rect(0, max(0, crect[1] - 18.0), pw, min(ph, crect[1] + 45.0))).lower()
+                if "column-i" in band_txt or "column i" in band_txt:
+                    continue
             if any(
                 _rects_overlap_or_near(crect, occ, margin_x=4.0, margin_y=4.0)
                 and _rect_area(crect) < _rect_area(occ) * 1.4
@@ -313,6 +408,38 @@ def extract_page_diagrams(
 
             try:
                 enclosed_txt = page.get_text("text", clip=pymupdf.Rect(*crect)).strip()
+                low_enc = enclosed_txt.lower()
+                if any(
+                    kw in low_enc
+                    for kw in (
+                        "column-i",
+                        "column-ii",
+                        "column i",
+                        "column ii",
+                        "section-",
+                        "maximum marks",
+                        "single correct",
+                        "multiple correct",
+                        "answer type",
+                        "comprehension",
+                        "numerical grid",
+                        "matrix match",
+                    )
+                ):
+                    continue
+                if ch < 48 and cw > 140 and len(enclosed_txt) >= 8:
+                    continue
+                if (
+                    ch < 52
+                    and cw <= 115
+                    and count <= 10
+                    and len(enclosed_txt) >= 2
+                    and grid_cnt == 0
+                    and not (ch >= 34.0 and cw * ch >= 2400.0 and len(enclosed_txt) <= 12 and "=" not in enclosed_txt)
+                ):
+                    continue
+                if len(enclosed_txt.split()) >= 16 and (cw > pw * 0.55 or len(enclosed_txt) > 120):
+                    continue
                 if len(enclosed_txt) > 260 and count < 8:
                     continue
             except Exception:

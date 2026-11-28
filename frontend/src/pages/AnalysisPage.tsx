@@ -35,7 +35,11 @@ interface AnalysisPageProps {
 function fmtAns(val: AnswerValue): string {
   if (val === null || val === undefined || val === '') return 'Unattempted';
   if (Array.isArray(val)) return val.join(', ');
-  if (typeof val === 'object') return JSON.stringify(val);
+  if (typeof val === 'object') {
+    return Object.entries(val as Record<string, string>)
+      .map(([k, v]) => `${k}→${v}`)
+      .join(', ');
+  }
   return String(val);
 }
 
@@ -378,6 +382,11 @@ export const AnalysisPage: React.FC<AnalysisPageProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-bold text-sm">Q.{q.number}</span>
+                  {q.section && (
+                    <span className="text-[11px] px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 font-semibold">
+                      {q.section}
+                    </span>
+                  )}
                   <span className="text-xs px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-semibold">
                     {q.subject} • {q.topic}
                   </span>
@@ -407,9 +416,37 @@ export const AnalysisPage: React.FC<AnalysisPageProps> = ({
                 </span>
               </div>
 
+              {q.paragraph && (
+                <details className="p-3 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-900 text-xs">
+                  <summary className="cursor-pointer font-bold text-indigo-700 dark:text-indigo-300">
+                    Show Comprehension Passage
+                  </summary>
+                  <div className="mt-2 text-slate-700 dark:text-slate-200 leading-relaxed">
+                    <MathRenderer content={q.paragraph} />
+                  </div>
+                </details>
+              )}
+
               <div className="text-sm text-slate-800 dark:text-slate-100">
                 <MathRenderer content={q.text} />
               </div>
+
+              {q.matrix && (q.matrix.list1.length > 0 || q.matrix.list2.length > 0) && (
+                <div className="grid sm:grid-cols-2 gap-2 text-xs">
+                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 space-y-1">
+                    <div className="font-bold text-slate-700 dark:text-slate-200">Column-I</div>
+                    {q.matrix.list1.map((item, mIdx) => (
+                      <div key={mIdx}><MathRenderer content={item} /></div>
+                    ))}
+                  </div>
+                  <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 space-y-1">
+                    <div className="font-bold text-slate-700 dark:text-slate-200">Column-II</div>
+                    {q.matrix.list2.map((item, mIdx) => (
+                      <div key={mIdx}><MathRenderer content={item} /></div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {q.diagrams.length > 0 && (
                 <div className="flex flex-wrap gap-3">

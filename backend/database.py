@@ -10,7 +10,7 @@ from typing import List, Optional
 from backend.models import AttemptAnalysis, TestPaper, TestSummary
 
 BASE_DIR = Path(__file__).resolve().parent
-STORAGE_DIR = BASE_DIR / "storage"
+STORAGE_DIR = Path(os.environ.get("JEE_CBT_STORAGE_DIR", str(BASE_DIR / "storage")))
 DB_PATH = STORAGE_DIR / "jee_cbt.db"
 
 

@@ -24,7 +24,12 @@ from backend.database import (
     save_test,
 )
 from backend.models import AttemptAnalysis, AttemptSubmission, ExamType, TestPaper, TestSummary, TestUpdateRequest
-from backend.services.answer_key_service import extract_answer_key_from_pdf, generate_answers_and_solutions
+from backend.services.answer_key_service import (
+    apply_answer_key_pdf_to_paper,
+    extract_answer_key_from_pdf,
+    generate_answers_and_solutions,
+)
+from backend.services.cloud_sync import is_sync_enabled, schedule_sync_up, sync_down_on_startup
 from backend.services.diagram_extractor import render_pdf_page_image
 from backend.services.pdf_parser import parse_jee_pdf
 from backend.services.scoring_engine import evaluate_attempt
@@ -47,6 +52,7 @@ app.add_middleware(
 @app.on_event("startup")
 def on_startup() -> None:
     ensure_storage_dirs()
+    sync_down_on_startup()
     init_db()
     seed_database_if_empty()
 
@@ -57,7 +63,7 @@ app.mount("/storage", StaticFiles(directory=str(STORAGE_DIR)), name="storage")
 
 @app.get("/api/health")
 def health_check() -> dict:
-    return {"status": "ok", "service": "jee-cbt-studio"}
+    return {"status": "ok", "service": "jee-cbt-studio", "cloud_sync": is_sync_enabled()}
 
 
 @app.post("/api/tests/upload", response_model=TestPaper)
@@ -95,21 +101,15 @@ async def upload_pdf_test(
         ak_path = STORAGE_DIR / "pdfs" / f"{test_id}_key.pdf"
         with ak_path.open("wb") as ak_out:
             shutil.copyfileobj(answer_key_file.file, ak_out)
-        key_map = extract_answer_key_from_pdf(ak_path)
-        applied = 0
-        for q in paper.questions:
-            if q.number in key_map:
-                q.correct_answer = key_map[q.number]
-                q.answer_source = "uploaded_key_pdf"
-                applied += 1
-        if applied > 0:
-            paper.answer_key_source = "uploaded_key_pdf"
+        apply_answer_key_pdf_to_paper(paper, ak_path)
 
     # Optional Tier 3: Auto-generate missing answers & solutions
     if auto_generate_answers:
         paper = generate_answers_and_solutions(paper, gemini_api_key=x_gemini_key, force=False)
 
-    return save_test(paper)
+    saved = save_test(paper)
+    schedule_sync_up(test_id=test_id)
+    return saved
 
 
 @app.get("/api/tests", response_model=List[TestSummary])
@@ -168,13 +168,16 @@ def update_test_detail(test_id: str, payload: TestUpdateRequest) -> TestPaper:
                 subjs.append(q.subject)
         if subjs:
             paper.subjects = subjs
-    return save_test(paper)
+    saved = save_test(paper)
+    schedule_sync_up(test_id=test_id)
+    return saved
 
 
 @app.delete("/api/tests/{test_id}")
 def remove_test(test_id: str) -> dict:
     if not delete_test(test_id):
         raise HTTPException(status_code=404, detail="Test not found")
+    schedule_sync_up(test_id=test_id, deleted=True)
     return {"deleted": True, "id": test_id}
 
 
@@ -193,22 +196,12 @@ async def upload_answer_key_pdf(
     with ak_path.open("wb") as out:
         shutil.copyfileobj(file.file, out)
 
-    key_map = extract_answer_key_from_pdf(ak_path)
-    if not key_map:
+    applied = apply_answer_key_pdf_to_paper(paper, ak_path)
+    if applied == 0:
         raise HTTPException(status_code=422, detail="Could not detect any question-answer pairs in the uploaded Answer Key PDF.")
-
-    for q in paper.questions:
-        if q.number in key_map:
-            q.correct_answer = key_map[q.number]
-            q.answer_source = "uploaded_key_pdf"
-            if isinstance(q.correct_answer, list) and len(q.correct_answer) > 1:
-                q.qtype = "MCQ"
-                if paper.exam_type == "JEE_ADVANCED":
-                    q.positive_marks = 4.0
-                    q.negative_marks = 2.0
-                    q.partial_marking = True
-    paper.answer_key_source = "uploaded_key_pdf"
-    return save_test(paper)
+    saved = save_test(paper)
+    schedule_sync_up(test_id=test_id)
+    return saved
 
 
 @app.post("/api/tests/{test_id}/generate-answers", response_model=TestPaper)
@@ -221,7 +214,9 @@ def ai_generate_answers(
     if not paper:
         raise HTTPException(status_code=404, detail="Test not found")
     updated = generate_answers_and_solutions(paper, gemini_api_key=x_gemini_key, force=force)
-    return save_test(updated)
+    saved = save_test(updated)
+    schedule_sync_up(test_id=test_id)
+    return saved
 
 
 @app.get("/api/tests/{test_id}/pdf")
@@ -255,7 +250,9 @@ def submit_test_attempt(test_id: str, submission: AttemptSubmission) -> AttemptA
         paper = generate_answers_and_solutions(paper, force=False)
         save_test(paper)
     analysis = evaluate_attempt(paper, submission)
-    return save_attempt(analysis)
+    saved = save_attempt(analysis)
+    schedule_sync_up()
+    return saved
 
 
 @app.get("/api/attempts")

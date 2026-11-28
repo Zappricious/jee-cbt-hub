@@ -12,7 +12,7 @@ WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PORT=8000
+    PORT=7860
 
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
@@ -20,7 +20,11 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY backend/ ./backend/
 COPY --from=frontend-builder /app/frontend/dist ./frontend/dist
 
-RUN mkdir -p backend/storage/pdfs backend/storage/diagrams backend/storage/pages backend/storage/crops
+RUN useradd -m -u 1000 user \
+    && mkdir -p backend/storage/pdfs backend/storage/diagrams backend/storage/pages backend/storage/crops \
+    && chown -R user:user /app
 
-EXPOSE 8000
-CMD ["sh", "-c", "uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8000}"]
+USER user
+
+EXPOSE 7860
+CMD ["sh", "-c", "uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-7860}"]

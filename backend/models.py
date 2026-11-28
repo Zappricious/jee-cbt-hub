@@ -26,6 +26,9 @@ class MatrixData(BaseModel):
 class Question(BaseModel):
     id: str
     number: int
+    section: str = ""
+    section_q_num: Optional[int] = None
+    paragraph: str = ""
     subject: SubjectType = "Physics"
     topic: str = "General"
     qtype: QuestionType = "SCQ"
@@ -127,6 +130,9 @@ class MistakeAnalysisItem(BaseModel):
 class QuestionResult(BaseModel):
     question_id: str
     number: int
+    section: str = ""
+    section_q_num: Optional[int] = None
+    paragraph: str = ""
     subject: SubjectType
     topic: str
     qtype: QuestionType

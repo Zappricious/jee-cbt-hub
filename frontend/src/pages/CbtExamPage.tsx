@@ -189,6 +189,21 @@ export const CbtExamPage: React.FC<CbtExamPageProps> = ({
     setAnswer(arr.length > 0 ? arr : null);
   };
 
+  const handleToggleMatrixCell = (rowKey: string, colKey: string) => {
+    if (!currentQ) return;
+    const cur = qStates[currentQ.id]?.answer;
+    const base: Record<string, string> =
+      cur && typeof cur === 'object' && !Array.isArray(cur) ? { ...(cur as Record<string, string>) } : {};
+    const existing = (base[rowKey] || '').toUpperCase().split('').filter(Boolean);
+    const idx = existing.indexOf(colKey);
+    if (idx >= 0) existing.splice(idx, 1);
+    else existing.push(colKey);
+    existing.sort();
+    if (existing.length > 0) base[rowKey] = existing.join('');
+    else delete base[rowKey];
+    setAnswer(Object.keys(base).length > 0 ? base : null);
+  };
+
   const handleVirtualKey = (key: string) => {
     const curStr = qStates[currentQ.id]?.answer !== null && qStates[currentQ.id]?.answer !== undefined
       ? String(qStates[currentQ.id].answer)
@@ -448,10 +463,16 @@ export const CbtExamPage: React.FC<CbtExamPageProps> = ({
         <div className="flex-1 flex flex-col min-w-0 min-h-0 bg-white dark:bg-slate-900">
           {/* Question Subheader */}
           <div className="shrink-0 px-4 sm:px-6 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/80 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 flex-wrap">
               <span className="font-extrabold text-sm sm:text-base text-slate-900 dark:text-white">
                 Question No. {currentQ.number}
               </span>
+              {currentQ.section && (
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                  {currentQ.section}
+                  {currentQ.section_q_num && currentQ.section_q_num !== currentQ.number ? ` • Q.${currentQ.section_q_num}` : ''}
+                </span>
+              )}
               <span className="text-[11px] font-bold px-2 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300">
                 {currentQ.qtype === 'SCQ'
                   ? 'Single Correct'
@@ -493,6 +514,17 @@ export const CbtExamPage: React.FC<CbtExamPageProps> = ({
 
           {/* Scrollable Question Body */}
           <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-5 space-y-5">
+            {currentQ.paragraph && (
+              <div className="p-4 rounded-xl border border-indigo-200 dark:border-indigo-900/70 bg-indigo-50/50 dark:bg-indigo-950/30 space-y-1.5">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
+                  Comprehension Passage
+                </div>
+                <div className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+                  <MathRenderer content={currentQ.paragraph} />
+                </div>
+              </div>
+            )}
+
             <div className="text-base sm:text-[1.03rem] text-slate-900 dark:text-slate-100 leading-relaxed">
               <MathRenderer content={currentQ.text} />
             </div>
@@ -639,6 +671,93 @@ export const CbtExamPage: React.FC<CbtExamPageProps> = ({
                   >
                     Clear All
                   </button>
+                </div>
+              </div>
+            )}
+
+            {currentQ.qtype === 'MATRIX' && (
+              <div className="space-y-5 pt-2 max-w-4xl">
+                {currentQ.matrix && (currentQ.matrix.list1.length > 0 || currentQ.matrix.list2.length > 0) && (
+                  <div className="overflow-x-auto rounded-xl border border-slate-300 dark:border-slate-700">
+                    <table className="w-full text-sm text-left border-collapse">
+                      <thead>
+                        <tr className="bg-slate-100 dark:bg-slate-800 border-b border-slate-300 dark:border-slate-700">
+                          <th className="px-4 py-2.5 font-bold text-slate-800 dark:text-slate-100 border-r border-slate-300 dark:border-slate-700 w-1/3">
+                            Column-I
+                          </th>
+                          <th className="px-4 py-2.5 font-bold text-slate-800 dark:text-slate-100">Column-II</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {Array.from({
+                          length: Math.max(currentQ.matrix.list1.length, currentQ.matrix.list2.length),
+                        }).map((_, rIdx) => (
+                          <tr key={rIdx} className="border-b last:border-b-0 border-slate-200 dark:border-slate-800">
+                            <td className="px-4 py-2.5 align-top border-r border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-100">
+                              {currentQ.matrix?.list1[rIdx] ? <MathRenderer content={currentQ.matrix.list1[rIdx]} /> : null}
+                            </td>
+                            <td className="px-4 py-2.5 align-top text-slate-800 dark:text-slate-100">
+                              {currentQ.matrix?.list2[rIdx] ? <MathRenderer content={currentQ.matrix.list2[rIdx]} /> : null}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                <div className="p-4 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
+                      Select Matching Entries (one or more per row):
+                    </span>
+                    <span className="text-xs font-mono font-bold text-blue-600 dark:text-blue-400">
+                      {curState.answer && typeof curState.answer === 'object' && !Array.isArray(curState.answer)
+                        ? Object.entries(curState.answer as Record<string, string>)
+                            .map(([k, v]) => `${k}→${v}`)
+                            .join(', ')
+                        : 'No pairs selected'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-6 gap-2 max-w-md text-center text-xs font-bold">
+                    <div />
+                    {['P', 'Q', 'R', 'S', 'T'].map((cKey) => (
+                      <div key={cKey} className="py-1 text-slate-600 dark:text-slate-300">
+                        ({cKey})
+                      </div>
+                    ))}
+                    {['A', 'B', 'C', 'D'].map((rKey) => {
+                      const rowVal =
+                        curState.answer && typeof curState.answer === 'object' && !Array.isArray(curState.answer)
+                          ? ((curState.answer as Record<string, string>)[rKey] || '')
+                          : '';
+                      return (
+                        <React.Fragment key={rKey}>
+                          <div className="flex items-center justify-center font-bold text-blue-700 dark:text-blue-400">
+                            ({rKey})
+                          </div>
+                          {['P', 'Q', 'R', 'S', 'T'].map((cKey) => {
+                            const checked = rowVal.includes(cKey);
+                            return (
+                              <button
+                                key={`${rKey}-${cKey}`}
+                                type="button"
+                                aria-label={`Matrix ${rKey}-${cKey}`}
+                                onClick={() => handleToggleMatrixCell(rKey, cKey)}
+                                className={`py-2 rounded-lg border-2 font-mono font-bold transition ${
+                                  checked
+                                    ? 'bg-blue-600 border-blue-600 text-white shadow-sm'
+                                    : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-blue-400'
+                                }`}
+                              >
+                                {cKey}
+                              </button>
+                            );
+                          })}
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             )}

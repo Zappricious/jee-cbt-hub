@@ -20,6 +20,9 @@ export type AnswerValue = string | string[] | number | Record<string, string> | 
 export interface Question {
   id: string;
   number: number;
+  section?: string;
+  section_q_num?: number | null;
+  paragraph?: string;
   subject: SubjectType;
   topic: string;
   qtype: QuestionType;
@@ -103,11 +106,15 @@ export interface MistakeAnalysisItem {
 export interface QuestionResult {
   question_id: string;
   number: number;
+  section?: string;
+  section_q_num?: number | null;
+  paragraph?: string;
   subject: SubjectType;
   topic: string;
   qtype: QuestionType;
   text: string;
   options: Record<string, string>;
+  matrix?: MatrixData | null;
   diagrams: DiagramItem[];
   question_crop_url?: string | null;
   source_page: number;
